@@ -1,52 +1,35 @@
 name: Build AntiReflection V6 APK
-
 on:
   workflow_dispatch:
   push:
     branches: [ main ]
-
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Extract project ZIP
-        run: unzip -q AntiReflectionV6_Source.zip
-
-      - name: Inject Pro AI Camera & Filters
+      - uses: actions/checkout@v4
+      - run: unzip -q AntiReflectionV6_Source.zip
+      - name: Setup Pro Camera
         run: |
-          MAIN_FILE=$(find AntiReflectionV6/app/src/main/java -name "MainActivity.*" | head -n 1)
-          PKG_LINE=$(grep "^package " "$MAIN_FILE")
-          TARGET_DIR=$(dirname "$MAIN_FILE")
-          rm -f "$MAIN_FILE"
-
+          MF=$(find AntiReflectionV6/app/src/main/java -name "MainActivity.*" | head -n 1)
+          PKG=$(grep "^package " "$MF")
+          DIR=$(dirname "$MF")
+          rm -f "$MF"
           mkdir -p AntiReflectionV6/app/src/main/res/drawable
           cat << 'EOF' > AntiReflectionV6/app/src/main/res/drawable/pro_cam_icon.xml
-          <vector xmlns:android="http://android.com"
-              android:width="108dp"
-              android:height="108dp"
-              android:viewportWidth="108"
-              android:viewportHeight="108">
-              <path android:fillColor="#0F172A" android:pathData="M0,0h108v108h-108z"/>
-              <path android:fillColor="#1E293B" android:pathData="M54,18A36,36 0 1,1 54,90A36,36 0 1,1 54,18Z"/>
-              <path android:fillColor="#38BDF8" android:pathData="M54,28A26,26 0 1,1 54,80A26,26 0 1,1 54,28Z"/>
-              <path android:fillColor="#020617" android:pathData="M54,36A18,18 0 1,1 54,72A18,18 0 1,1 54,36Z"/>
-              <path android:fillColor="#FFFFFF" android:pathData="M62,42A5,5 0 1,1 62,52A5,5 0 1,1 62,42Z"/>
+          <vector xmlns:android="http://android.com" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#0F172A" android:pathData="M0,0h108v108h-108z"/>
+            <path android:fillColor="#38BDF8" android:pathData="M54,24A30,30 0 1,1 54,84A30,30 0 1,1 54,24Z"/>
+            <path android:fillColor="#020617" android:pathData="M54,36A18,18 0 1,1 54,72A18,18 0 1,1 54,36Z"/>
           </vector>
           EOF
-
-          cat << EOF > "$TARGET_DIR/MainActivity.kt"
-          $PKG_LINE
-
+          cat << EOF > "$DIR/MainActivity.kt"
+          $PKG
           import android.Manifest
           import android.content.ContentValues
           import android.content.pm.PackageManager
           import android.graphics.*
-          import android.os.Build
-          import android.os.Bundle
+          import android.os.*
           import android.provider.MediaStore
           import android.util.Size
           import android.view.*
@@ -57,347 +40,195 @@ jobs:
           import androidx.core.app.ActivityCompat
           import androidx.core.content.ContextCompat
           import java.util.concurrent.Executors
-          import kotlin.math.max
-          import kotlin.math.min
+          import kotlin.math.*
 
           class MainActivity : AppCompatActivity() {
-              private lateinit var filteredImageView: ImageView
-              private lateinit var zoomText: TextView
-              private lateinit var zoomSlider: SeekBar
-              private lateinit var glareSlider: SeekBar
-              private lateinit var statusLabel: TextView
+              private lateinit var iv: ImageView
+              private lateinit var zTxt: TextView
+              private lateinit var zBar: SeekBar
+              private lateinit var pTxt: TextView
+              private var cam: androidx.camera.core.Camera? = null
+              private var lens = CameraSelector.LENS_FACING_BACK
+              private var power = 0.65f
+              private var zoom = 1.0f
+              private var maxZ = 8.0f
+              private var mode = "ANTI_GLARE"
+              private var aiOn = true
+              @Volatile private var lastBmp: Bitmap? = null
+              private val exec = Executors.newSingleThreadExecutor()
+              private lateinit var sgd: ScaleGestureDetector
 
-              private var activeCamera: androidx.camera.core.Camera? = null
-              private var lensFacing = CameraSelector.LENS_FACING_BACK
-              private var glareLevel = 0.65f
-              private var currentZoomRatio = 1.0f
-              private var maxZoomRatio = 8.0f
-              private var activeFilter = "ANTI_GLARE"
-              private var aiClearEnhance = true
-
-              @Volatile private var latestProcessedBitmap: Bitmap? = null
-              private val cameraExecutor = Executors.newSingleThreadExecutor()
-              private lateinit var scaleGestureDetector: ScaleGestureDetector
-
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
                   window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
                   val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-
-                  filteredImageView = ImageView(this).apply {
+                  iv = ImageView(this).apply {
                       scaleType = ImageView.ScaleType.CENTER_CROP
-                      layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+                      layoutParams = FrameLayout.LayoutParams(-1, -1)
                   }
-                  root.addView(filteredImageView)
+                  root.addView(iv)
 
-                  scaleGestureDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                      override fun onScale(detector: ScaleGestureDetector): Boolean {
-                          val newZoom = (currentZoomRatio * detector.scaleFactor).coerceIn(1.0f, maxZoomRatio)
-                          applyZoom(newZoom)
-                          return true
+                  sgd = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                      override fun onScale(d: ScaleGestureDetector): Boolean {
+                          setZoom((zoom * d.scaleFactor).coerceIn(1f, maxZ)); return true
                       }
                   })
-
-                  filteredImageView.setOnTouchListener { v, event ->
-                      scaleGestureDetector.onTouchEvent(event)
-                      if (event.action == MotionEvent.ACTION_UP && !scaleGestureDetector.isInProgress) {
-                          val factory = SurfaceOrientedMeteringPointFactory(v.width.toFloat(), v.height.toFloat())
-                          val point = factory.createPoint(event.x, event.y)
-                          val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AF).build()
-                          activeCamera?.cameraControl?.startFocusAndMetering(action)
-                          Toast.makeText(this, "Focus & Light Locked", Toast.LENGTH_SHORT).show()
-                      }
-                      true
+                  iv.setOnTouchListener { v, e ->
+                      sgd.onTouchEvent(e)
+                      if (e.action == MotionEvent.ACTION_UP && !sgd.isInProgress) {
+                          val pt = SurfaceOrientedMeteringPointFactory(v.width.toFloat(), v.height.toFloat()).createPoint(e.x, e.y)
+                          cam?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AF).build())
+                          Toast.makeText(this, "Light & Focus Locked", Toast.LENGTH_SHORT).show()
+                      }; true
                   }
 
-                  val topBar = LinearLayout(this).apply {
-                      orientation = LinearLayout.HORIZONTAL
-                      gravity = Gravity.CENTER_VERTICAL
-                      setBackgroundColor(Color.parseColor("#88000000"))
-                      setPadding(32, 48, 32, 24)
-                      layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP)
+                  val top = LinearLayout(this).apply {
+                      gravity = Gravity.CENTER_VERTICAL; setBackgroundColor(Color.parseColor("#88000000")); setPadding(24, 40, 24, 20)
+                      layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.TOP)
                   }
-
                   val aiBtn = Button(this).apply {
-                      text = "AI Clear: ON"
-                      setTextColor(Color.CYAN)
-                      setBackgroundColor(Color.parseColor("#33FFFFFF"))
-                      setOnClickListener {
-                          aiClearEnhance = !aiClearEnhance
-                          text = if (aiClearEnhance) "AI Clear: ON" else "AI Clear: OFF"
-                          setTextColor(if (aiClearEnhance) Color.CYAN else Color.LTGRAY)
-                      }
+                      text = "AI Clear: ON"; setTextColor(Color.CYAN); setBackgroundColor(Color.parseColor("#33FFFFFF"))
+                      setOnClickListener { aiOn = !aiOn; text = if (aiOn) "AI Clear: ON" else "AI Clear: OFF" }
                   }
-
-                  zoomText = TextView(this).apply {
-                      text = "1.0x"
-                      setTextColor(Color.YELLOW)
-                      textSize = 16f
-                      gravity = Gravity.CENTER
-                      layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                  zTxt = TextView(this).apply {
+                      text = "1.0x"; setTextColor(Color.YELLOW); textSize = 16f; gravity = Gravity.CENTER
+                      layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
                   }
-
-                  val flipBtn = Button(this).apply {
-                      text = "Flip Cam"
-                      setTextColor(Color.WHITE)
-                      setBackgroundColor(Color.parseColor("#33FFFFFF"))
-                      setOnClickListener {
-                          lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK)
-                              CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
-                          startCamera()
-                      }
+                  val flip = Button(this).apply {
+                      text = "Flip Cam"; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#33FFFFFF"))
+                      setOnClickListener { lens = if (lens == 1) 0 else 1; startCam() }
                   }
+                  top.addView(aiBtn); top.addView(zTxt); top.addView(flip); root.addView(top)
 
-                  topBar.addView(aiBtn)
-                  topBar.addView(zoomText)
-                  topBar.addView(flipBtn)
-                  root.addView(topBar)
-
-                  val bottomPanel = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      setBackgroundColor(Color.parseColor("#CC090D16"))
-                      setPadding(36, 24, 36, 44)
-                      layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
+                  val bot = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.parseColor("#CC090D16")); setPadding(30, 20, 30, 36)
+                      layoutParams = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
                   }
-
-                  val filterScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-                  val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-
-                  val filters = listOf(
-                      "Anti-Glare" to "ANTI_GLARE",
-                      "Face Beauty" to "BEAUTY",
-                      "Night Headlight" to "NIGHT",
-                      "Vivid HD" to "VIVID"
-                  )
-                  filters.forEach { (label, code) ->
-                      val btn = Button(this).apply {
-                          text = label
-                          textSize = 12f
-                          setTextColor(Color.WHITE)
-                          setBackgroundColor(Color.parseColor("#263248"))
-                          val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                          lp.setMargins(8, 0, 8, 12)
-                          layoutParams = lp
-                          setOnClickListener {
-                              activeFilter = code
-                              statusLabel.text = "Filter: \$label | Glare Cut: \${(glareLevel * 100).toInt()}%"
-                          }
-                      }
-                      filterRow.addView(btn)
-                  }
-                  filterScroll.addView(filterRow)
-                  bottomPanel.addView(filterScroll)
-
-                  zoomSlider = SeekBar(this).apply {
-                      max = 100
-                      progress = 0
-                      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                          override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                              if (fromUser) {
-                                  val targetZoom = 1.0f + (p / 100f) * (maxZoomRatio - 1.0f)
-                                  applyZoom(targetZoom)
-                              }
-                          }
-                          override fun onStartTrackingTouch(sb: SeekBar?) {}
-                          override fun onStopTrackingTouch(sb: SeekBar?) {}
+                  val row = LinearLayout(this)
+                  listOf("Anti-Glare" to "ANTI_GLARE", "Beauty" to "BEAUTY", "Night" to "NIGHT", "Vivid" to "VIVID").forEach { (lbl, m) ->
+                      row.addView(Button(this).apply {
+                          text = lbl; textSize = 11f; setTextColor(Color.WHITE); setBackgroundColor(Color.parseColor("#263248"))
+                          layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(4, 0, 4, 8) }
+                          setOnClickListener { mode = m; pTxt.text = "Mode: \$lbl (\${(power*100).toInt()}%)"; updateExp() }
                       })
                   }
-                  bottomPanel.addView(zoomSlider)
+                  bot.addView(row)
 
-                  statusLabel = TextView(this).apply {
-                      text = "Filter: Anti-Glare | Power: 65%"
-                      setTextColor(Color.LTGRAY)
-                      textSize = 13f
-                  }
-                  glareSlider = SeekBar(this).apply {
-                      max = 100
-                      progress = 65
-                      setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                          override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                              glareLevel = p / 100f
-                              statusLabel.text = "Filter: \$activeFilter | Power: \$p%"
-                              updateExposure()
-                          }
-                          override fun onStartTrackingTouch(sb: SeekBar?) {}
-                          override fun onStopTrackingTouch(sb: SeekBar?) {}
+                  zBar = SeekBar(this).apply {
+                      max = 100; setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) { if (u) setZoom(1f + (p / 100f) * (maxZ - 1f)) }
+                          override fun onStartTrackingTouch(s: SeekBar?) {}; override fun onStopTrackingTouch(s: SeekBar?) {}
                       })
                   }
-                  bottomPanel.addView(statusLabel)
-                  bottomPanel.addView(glareSlider)
+                  bot.addView(zBar)
 
-                  val captureBtn = Button(this).apply {
-                      text = "CAPTURE AI PHOTO"
-                      textSize = 15f
-                      setTextColor(Color.BLACK)
-                      setBackgroundColor(Color.parseColor("#38BDF8"))
-                      val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 130)
-                      lp.setMargins(40, 16, 40, 0)
-                      layoutParams = lp
-                      setOnClickListener { captureAndEnhancePhoto() }
+                  pTxt = TextView(this).apply { text = "Mode: Anti-Glare (65%)"; setTextColor(Color.LTGRAY); textSize = 13f }
+                  val pBar = SeekBar(this).apply {
+                      max = 100; progress = 65; setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                          override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) { power = p / 100f; pTxt.text = "Mode: \$mode (\$p%)"; updateExp() }
+                          override fun onStartTrackingTouch(s: SeekBar?) {}; override fun onStopTrackingTouch(s: SeekBar?) {}
+                      })
                   }
-                  bottomPanel.addView(captureBtn)
-                  root.addView(bottomPanel)
+                  bot.addView(pTxt); bot.addView(pBar)
 
-                  setContentView(root)
+                  bot.addView(Button(this).apply {
+                      text = "CAPTURE AI PHOTO"; setTextColor(Color.BLACK); setBackgroundColor(Color.parseColor("#38BDF8"))
+                      layoutParams = LinearLayout.LayoutParams(-1, 120).apply { setMargins(30, 12, 30, 0) }
+                      setOnClickListener { snapPhoto() }
+                  })
+                  root.addView(bot); setContentView(root)
 
-                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                      startCamera()
-                  } else {
-                      ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 101)
-                  }
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCam()
+                  else ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 101)
               }
 
-              private fun applyZoom(zoom: Float) {
-                  currentZoomRatio = zoom
-                  activeCamera?.cameraControl?.setZoomRatio(zoom)
-                  zoomText.text = String.format("%.1fx", zoom)
-                  val progress = (((zoom - 1.0f) / (maxZoomRatio - 1.0f)) * 100).toInt().coerceIn(0, 100)
-                  zoomSlider.progress = progress
+              private fun setZoom(z: Float) {
+                  zoom = z; cam?.cameraControl?.setZoomRatio(z); zTxt.text = String.format("%.1fx", z)
+                  zBar.progress = (((z - 1f) / (maxZ - 1f)) * 100).toInt().coerceIn(0, 100)
               }
 
-              private fun updateExposure() {
-                  val cam = activeCamera ?: return
-                  val range = cam.cameraInfo.exposureState.exposureCompensationRange
-                  if (activeFilter == "ANTI_GLARE" || activeFilter == "NIGHT") {
-                      val idx = (range.lower * glareLevel * 0.8f).toInt()
-                      cam.cameraControl.setExposureCompensationIndex(idx)
-                  } else {
-                      cam.cameraControl.setExposureCompensationIndex(0)
-                  }
+              private fun updateExp() {
+                  val c = cam ?: return
+                  val r = c.cameraInfo.exposureState.exposureCompensationRange
+                  c.cameraControl.setExposureCompensationIndex(if (mode == "ANTI_GLARE" || mode == "NIGHT") (r.lower * power * 0.8f).toInt() else 0)
               }
 
-              override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-                  if (requestCode == 101 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                      startCamera()
-                  }
+              override fun onRequestPermissionsResult(rc: Int, p: Array<out String>, gr: IntArray) {
+                  super.onRequestPermissionsResult(rc, p, gr)
+                  if (rc == 101 && gr.isNotEmpty() && gr[0] == PackageManager.PERMISSION_GRANTED) startCam()
               }
 
-              private fun startCamera() {
-                  val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
-                  cameraProviderFuture.addListener({
-                      val cameraProvider = cameraProviderFuture.get()
-                      val imageAnalyzer = ImageAnalysis.Builder()
-                          .setTargetResolution(Size(1080, 1920))
-                          .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                          .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                          .build()
-
-                      imageAnalyzer.setAnalyzer(cameraExecutor) { imageProxy ->
-                          val processed = processLiveFrame(imageProxy)
-                          latestProcessedBitmap = processed
-                          runOnUiThread { filteredImageView.setImageBitmap(processed) }
-                          imageProxy.close()
+              private fun startCam() {
+                  ProcessCameraProvider.getInstance(this).addListener({
+                      val cp = ProcessCameraProvider.getInstance(this).get()
+                      val ia = ImageAnalysis.Builder().setTargetResolution(Size(1080, 1920)).setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888).build()
+                      ia.setAnalyzer(exec) { ip ->
+                          val bmp = processFrame(ip); lastBmp = bmp
+                          runOnUiThread { iv.setImageBitmap(bmp) }; ip.close()
                       }
-
-                      val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
-                      try {
-                          cameraProvider.unbindAll()
-                          activeCamera = cameraProvider.bindToLifecycle(this, selector, imageAnalyzer)
-                          maxZoomRatio = activeCamera?.cameraInfo?.zoomState?.value?.maxZoomRatio ?: 8.0f
-                          applyZoom(1.0f)
-                          updateExposure()
-                      } catch (e: Exception) { e.printStackTrace() }
+                      cp.unbindAll()
+                      cam = cp.bindToLifecycle(this, CameraSelector.Builder().requireLensFacing(lens).build(), ia)
+                      maxZ = cam?.cameraInfo?.zoomState?.value?.maxZoomRatio ?: 8f
+                      setZoom(1f); updateExp()
                   }, ContextCompat.getMainExecutor(this))
               }
 
-              private fun processLiveFrame(imageProxy: ImageProxy): Bitmap {
-                  val plane = imageProxy.planes[0]
-                  val raw = Bitmap.createBitmap(imageProxy.width, imageProxy.height, Bitmap.Config.ARGB_8888)
-                  raw.copyPixelsFromBuffer(plane.buffer)
-
-                  val matrix = Matrix().apply {
-                      postRotate(imageProxy.imageInfo.rotationDegrees.toFloat())
-                      if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
-                          postScale(-1f, 1f)
-                      }
+              private fun processFrame(ip: ImageProxy): Bitmap {
+                  val raw = Bitmap.createBitmap(ip.width, ip.height, Bitmap.Config.ARGB_8888)
+                  raw.copyPixelsFromBuffer(ip.planes[0].buffer)
+                  val m = Matrix().apply { postRotate(ip.imageInfo.rotationDegrees.toFloat()); if (lens == 0) postScale(-1f, 1f) }
+                  val rot = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+                  val out = Bitmap.createBitmap(rot.width, rot.height, Bitmap.Config.ARGB_8888)
+                  val s = power
+                  val cm = when (mode) {
+                      "BEAUTY" -> ColorMatrix(floatArrayOf(1.06f,0.03f,0.01f,0f,22f*s, 0.02f,1.04f,0.01f,0f,20f*s, 0.01f,0.02f,1.02f,0f,18f*s, 0f,0f,0f,1f,0f))
+                      "NIGHT" -> { val c = 1f+0.45f*s; val b = -60f*s; ColorMatrix(floatArrayOf(c,0f,0f,0f,b, 0f,c*0.9f,0f,0f,b, 0f,0f,c*(1f-0.55f*s),0f,b, 0f,0f,0f,1f,0f)) }
+                      "VIVID" -> ColorMatrix(floatArrayOf(1.18f,0f,0f,0f,-15f, 0f,1.18f,0f,0f,-15f, 0f,0f,1.18f,0f,-15f, 0f,0f,0f,1f,0f))
+                      else -> { val c = 1f+0.45f*s+(if(aiOn && zoom>1.3f)0.15f else 0f); val b = -65f*s; ColorMatrix(floatArrayOf(c,0f,0f,0f,b, 0f,c,0f,0f,b, 0f,0f,c*(1f-0.18f*s),0f,b, 0f,0f,0f,1f,0f)) }
                   }
-                  val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
-                  val output = Bitmap.createBitmap(rotated.width, rotated.height, Bitmap.Config.ARGB_8888)
-                  val canvas = Canvas(output)
-                  val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-
-                  val s = glareLevel
-                  val cm = when (activeFilter) {
-                      "BEAUTY" -> {
-                          val lift = 22f * s
-                          ColorMatrix(floatArrayOf(
-                              1.06f, 0.03f, 0.01f, 0f, lift,
-                              0.02f, 1.04f, 0.01f, 0f, lift * 0.95f,
-                              0.01f, 0.02f, 1.02f, 0f, lift * 0.90f,
-                              0f, 0f, 0f, 1f, 0f
-                          ))
-                      }
-                      "NIGHT" -> {
-                          val c = 1.0f + 0.45f * s
-                          val b = -60f * s
-                          ColorMatrix(floatArrayOf(
-                              c, 0f, 0f, 0f, b,
-                              0f, c * 0.90f, 0f, 0f, b,
-                              0f, 0f, c * (1f - 0.55f * s), 0f, b,
-                              0f, 0f, 0f, 1f, 0f
-                          ))
-                      }
-                      "VIVID" -> {
-                          val c = 1.18f
-                          ColorMatrix(floatArrayOf(
-                              c, 0f, 0f, 0f, -15f,
-                              0f, c, 0f, 0f, -15f,
-                              0f, 0f, c, 0f, -15f,
-                              0f, 0f, 0f, 1f, 0f
-                          ))
-                      }
-                      else -> {
-                          val c = 1.0f + (0.45f * s) + (if (aiClearEnhance && currentZoomRatio > 1.3f) 0.15f else 0f)
-                          val b = -65f * s
-                          ColorMatrix(floatArrayOf(
-                              c, 0f, 0f, 0f, b,
-                              0f, c, 0f, 0f, b,
-                              0f, 0f, c * (1f - 0.18f * s), 0f, b,
-                              0f, 0f, 0f, 1f, 0f
-                          ))
-                      }
-                  }
-
-                  paint.colorFilter = ColorMatrixColorFilter(cm)
-                  canvas.drawBitmap(rotated, 0f, 0f, paint)
-                  return output
+                  Canvas(out).drawBitmap(rot, 0f, 0f, Paint().apply { colorFilter = ColorMatrixColorFilter(cm) })
+                  return out
               }
 
-              private fun enhanceCapturedBitmap(src: Bitmap): Bitmap {
-                  val w = src.width
-                  val h = src.height
-                  val pixels = IntArray(w * h)
-                  src.getPixels(pixels, 0, w, 0, 0, w, h)
-                  val out = pixels.copyOf()
-
-                  val amount = if (currentZoomRatio > 1.2f) 0.75f else 0.45f
-                  for (y in 1 until h - 1) {
-                      for (x in 1 until w - 1) {
-                          val idx = y * w + x
-                          val c = pixels[idx]
-                          val top = pixels[(y - 1) * w + x]
-                          val bot = pixels[(y + 1) * w + x]
-                          val left = pixels[y * w + (x - 1)]
-                          val right = pixels[y * w + (x + 1)]
-
-                          val r = clamp(((Color.red(c) * (1 + 4 * amount)) - amount * (Color.red(top) + Color.red(bot) + Color.red(left) + Color.red(right))).toInt())
-                          val g = clamp(((Color.green(c) * (1 + 4 * amount)) - amount * (Color.green(top) + Color.green(bot) + Color.green(left) + Color.green(right))).toInt())
-                          val b = clamp(((Color.blue(c) * (1 + 4 * amount)) - amount * (Color.blue(top) + Color.blue(bot) + Color.blue(left) + Color.blue(right))).toInt())
-                          out[idx] = Color.rgb(r, g, b)
-                      }
-                  }
-                  return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
-              }
-
-              private fun clamp(v: Int): Int = max(0, min(255, v))
-
-              private fun captureAndEnhancePhoto() {
-                  val snap = latestProcessedBitmap ?: return
+              private fun snapPhoto() {
+                  val src = lastBmp ?: return
                   Toast.makeText(this, "AI Enhancing & Saving...", Toast.LENGTH_SHORT).show()
-
-                  cameraExecutor.execute {
-                      val finalBmp = if (aiClearEnhance) enhanceCapturedBitmap(snap) else snap
-                      val filename = "AntiReflection_\${System.currentTimeMillis()}.jpg"
- 
+                  exec.execute {
+                      val w = src.width; val h = src.height; val px = IntArray(w * h); src.getPixels(px, 0, w, 0, 0, w, h)
+                      val out = px.copyOf(); val amt = if (aiOn) (if (zoom > 1.2f) 0.75f else 0.45f) else 0f
+                      if (amt > 0f) {
+                          for (y in 1 until h - 1) for (x in 1 until w - 1) {
+                              val i = y * w + x; val c = px[i]; val t = px[i - w]; val b = px[i + w]; val l = px[i - 1]; val r = px[i + 1]
+                              out[i] = Color.rgb(
+                                  (Color.red(c)*(1+4*amt)-amt*(Color.red(t)+Color.red(b)+Color.red(l)+Color.red(r))).toInt().coerceIn(0,255),
+                                  (Color.green(c)*(1+4*amt)-amt*(Color.green(t)+Color.green(b)+Color.green(l)+Color.green(r))).toInt().coerceIn(0,255),
+                                  (Color.blue(c)*(1+4*amt)-amt*(Color.blue(t)+Color.blue(b)+Color.blue(l)+Color.blue(r))).toInt().coerceIn(0,255)
+                              )
+                          }
+                      }
+                      val res = Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+                      val fn = "AntiRef_\${System.currentTimeMillis()}.jpg"
+                      val cv = ContentValues().apply {
+                          put(MediaStore.Images.Media.DISPLAY_NAME, fn); put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                          if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AntiReflectionPro")
+                      }
+                      contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)?.let { u ->
+                          contentResolver.openOutputStream(u)?.use { res.compress(Bitmap.CompressFormat.JPEG, 96, it) }
+                          runOnUiThread { Toast.makeText(this, "Saved: \$fn", Toast.LENGTH_LONG).show() }
+                      }
+                  }
+              }
+              override fun onDestroy() { super.onDestroy(); exec.shutdown() }
+          }
+          EOF
+          sed -i 's/<application/<uses-permission android:name="android.permission.CAMERA" \/>\n    <application/' AntiReflectionV6/app/src/main/AndroidManifest.xml
+          sed -i 's/android:icon="[^"]*"/android:icon="@drawable\/pro_cam_icon"/g; s/android:roundIcon="[^"]*"/android:roundIcon="@drawable\/pro_cam_icon"/g; s/android:label="[^"]*"/android:label="AntiReflection Pro"/g' AntiReflectionV6/app/src/main/AndroidManifest.xml
+          printf "\nandroid { compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }; kotlinOptions { jvmTarget = '17' } }\ndependencies { implementation 'androidx.camera:camera-core:1.3.4'; implementation 'androidx.camera:camera-camera2:1.3.4'; implementation 'androidx.camera:camera-lifecycle:1.3.4'; implementation 'androidx.camera:camera-view:1.3.4' }\n" >> AntiReflectionV6/app/build.gradle
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - run: gradle assembleDebug
+        working-directory: AntiReflectionV6
+      - uses: actions/upload-artifact@v4
+        with: { name: AntiReflectionV6-debug-apk, path: AntiReflectionV6/app/build/outputs/apk/debug/app-debug.apk }
