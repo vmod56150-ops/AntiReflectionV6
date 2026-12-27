@@ -23,7 +23,6 @@ jobs:
           TARGET_DIR=$(dirname "$MAIN_FILE")
           rm -f "$MAIN_FILE"
 
-          # 1. Custom Pro App Icon (Thumbnail)
           mkdir -p AntiReflectionV6/app/src/main/res/drawable
           cat << 'EOF' > AntiReflectionV6/app/src/main/res/drawable/pro_cam_icon.xml
           <vector xmlns:android="http://android.com"
@@ -39,7 +38,6 @@ jobs:
           </vector>
           EOF
 
-          # 2. Pro MainActivity.kt (Front/Back, Pinch & Slider Zoom, AI Sharpener, Beauty, Filters, Capture)
           cat << EOF > "$TARGET_DIR/MainActivity.kt"
           $PKG_LINE
 
@@ -74,7 +72,7 @@ jobs:
               private var glareLevel = 0.65f
               private var currentZoomRatio = 1.0f
               private var maxZoomRatio = 8.0f
-              private var activeFilter = "ANTI_GLARE" // ANTI_GLARE, BEAUTY, NIGHT, VIVID
+              private var activeFilter = "ANTI_GLARE"
               private var aiClearEnhance = true
 
               @Volatile private var latestProcessedBitmap: Bitmap? = null
@@ -87,14 +85,12 @@ jobs:
 
                   val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
-                  // Live Camera Preview Surface
                   filteredImageView = ImageView(this).apply {
                       scaleType = ImageView.ScaleType.CENTER_CROP
                       layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
                   }
                   root.addView(filteredImageView)
 
-                  // Pinch to Zoom + Tap to Focus/Lock Glare
                   scaleGestureDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                       override fun onScale(detector: ScaleGestureDetector): Boolean {
                           val newZoom = (currentZoomRatio * detector.scaleFactor).coerceIn(1.0f, maxZoomRatio)
@@ -115,7 +111,6 @@ jobs:
                       true
                   }
 
-                  // Top Bar (AI Enhance Toggle + Switch Front/Back Camera)
                   val topBar = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
@@ -159,7 +154,6 @@ jobs:
                   topBar.addView(flipBtn)
                   root.addView(topBar)
 
-                  // Bottom Control Panel
                   val bottomPanel = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       setBackgroundColor(Color.parseColor("#CC090D16"))
@@ -167,7 +161,6 @@ jobs:
                       layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
                   }
 
-                  // Filter Buttons Row
                   val filterScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
                   val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
@@ -196,7 +189,6 @@ jobs:
                   filterScroll.addView(filterRow)
                   bottomPanel.addView(filterScroll)
 
-                  // Zoom Slider
                   zoomSlider = SeekBar(this).apply {
                       max = 100
                       progress = 0
@@ -213,7 +205,6 @@ jobs:
                   }
                   bottomPanel.addView(zoomSlider)
 
-                  // Glare / Filter Intensity Slider
                   statusLabel = TextView(this).apply {
                       text = "Filter: Anti-Glare | Power: 65%"
                       setTextColor(Color.LTGRAY)
@@ -235,7 +226,6 @@ jobs:
                   bottomPanel.addView(statusLabel)
                   bottomPanel.addView(glareSlider)
 
-                  // Capture Shutter Button
                   val captureBtn = Button(this).apply {
                       text = "CAPTURE AI PHOTO"
                       textSize = 15f
@@ -320,7 +310,7 @@ jobs:
                   val matrix = Matrix().apply {
                       postRotate(imageProxy.imageInfo.rotationDegrees.toFloat())
                       if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
-                          postScale(-1f, 1f) // Mirror front selfie
+                          postScale(-1f, 1f)
                       }
                   }
                   val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
@@ -331,7 +321,6 @@ jobs:
                   val s = glareLevel
                   val cm = when (activeFilter) {
                       "BEAUTY" -> {
-                          // Face Beauty: Warm glow + soft brightness + skin tone lift
                           val lift = 22f * s
                           ColorMatrix(floatArrayOf(
                               1.06f, 0.03f, 0.01f, 0f, lift,
@@ -341,7 +330,6 @@ jobs:
                           ))
                       }
                       "NIGHT" -> {
-                          // Night Headlight Cut: Amber filter + deep highlight compression
                           val c = 1.0f + 0.45f * s
                           val b = -60f * s
                           ColorMatrix(floatArrayOf(
@@ -352,7 +340,6 @@ jobs:
                           ))
                       }
                       "VIVID" -> {
-                          // Vivid HD Clarity
                           val c = 1.18f
                           ColorMatrix(floatArrayOf(
                               c, 0f, 0f, 0f, -15f,
@@ -362,7 +349,6 @@ jobs:
                           ))
                       }
                       else -> {
-                          // Anti-Glare Sun/Light Cut
                           val c = 1.0f + (0.45f * s) + (if (aiClearEnhance && currentZoomRatio > 1.3f) 0.15f else 0f)
                           val b = -65f * s
                           ColorMatrix(floatArrayOf(
@@ -379,7 +365,6 @@ jobs:
                   return output
               }
 
-              // AI Photo Enhancer (Sharpening + Detail Reconstruction on Capture)
               private fun enhanceCapturedBitmap(src: Bitmap): Bitmap {
                   val w = src.width
                   val h = src.height
@@ -387,7 +372,6 @@ jobs:
                   src.getPixels(pixels, 0, w, 0, 0, w, h)
                   val out = pixels.copyOf()
 
-                  // Unsharp Masking Kernel for AI Crisp Detail on Zoomed Photos
                   val amount = if (currentZoomRatio > 1.2f) 0.75f else 0.45f
                   for (y in 1 until h - 1) {
                       for (x in 1 until w - 1) {
@@ -398,4 +382,22 @@ jobs:
                           val left = pixels[y * w + (x - 1)]
                           val right = pixels[y * w + (x + 1)]
 
-                          val r = clamp(((Color.red(c) * (1 + 4 * amount)) - amount * (Color.red(top) + Color.red(bot) + Color.red(left) + Color.red(right))).toInt
+                          val r = clamp(((Color.red(c) * (1 + 4 * amount)) - amount * (Color.red(top) + Color.red(bot) + Color.red(left) + Color.red(right))).toInt())
+                          val g = clamp(((Color.green(c) * (1 + 4 * amount)) - amount * (Color.green(top) + Color.green(bot) + Color.green(left) + Color.green(right))).toInt())
+                          val b = clamp(((Color.blue(c) * (1 + 4 * amount)) - amount * (Color.blue(top) + Color.blue(bot) + Color.blue(left) + Color.blue(right))).toInt())
+                          out[idx] = Color.rgb(r, g, b)
+                      }
+                  }
+                  return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+              }
+
+              private fun clamp(v: Int): Int = max(0, min(255, v))
+
+              private fun captureAndEnhancePhoto() {
+                  val snap = latestProcessedBitmap ?: return
+                  Toast.makeText(this, "AI Enhancing & Saving...", Toast.LENGTH_SHORT).show()
+
+                  cameraExecutor.execute {
+                      val finalBmp = if (aiClearEnhance) enhanceCapturedBitmap(snap) else snap
+                      val filename = "AntiReflection_\${System.currentTimeMillis()}.jpg"
+ 
