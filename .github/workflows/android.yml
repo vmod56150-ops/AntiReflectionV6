@@ -8,7 +8,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: unzip -q AntiReflectionV6_Source.zip && sed -i 's|http://android.com|http://android.com|g' setup.sh && bash setup.sh
+      - run: unzip -q AntiReflectionV6_Source.zip && bash setup.sh
+                
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
