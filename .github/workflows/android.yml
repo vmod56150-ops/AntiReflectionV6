@@ -16,10 +16,7 @@ jobs:
 
       - name: Extract project ZIP
         run: unzip -q AntiReflectionV6_Source.zip
-        
-      - name: Extract project ZIP
-        run: unzip -q AntiReflectionV6_Source.zip
-
+       
       - name: Fix JVM Target 17
         run: |
           sed -i 's/VERSION_1_8/VERSION_17/g' AntiReflectionV6/app/build.gradle*
