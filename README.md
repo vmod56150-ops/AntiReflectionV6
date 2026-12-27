@@ -1,39 +1,19 @@
-
-name: Build AntiReflection V6 APK
-
+name: Build AuraCam Pro APK
 on:
   workflow_dispatch:
   push:
     branches: [ main ]
-
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Extract project ZIP
-        run: unzip -q AntiReflectionV6_Source.zip
-
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '17'
-
-      - name: Build APK
-        run: gradle assembleDebug
+      - uses: actions/checkout@v4
+      - run: unzip -q AntiReflectionV6_Source.zip && bash setup.sh
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - run: gradle assembleDebug
         working-directory: AntiReflectionV6
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: AntiReflectionV6-debug-apk
-          path: AntiReflectionV6/app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: AuraCam-Pro-DSLR-APK, path: AntiReflectionV6/app/build/outputs/apk/debug/app-debug.apk }
