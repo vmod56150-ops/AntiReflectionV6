@@ -45,7 +45,7 @@ jobs:
               private lateinit var filteredImageView: ImageView
               private var glareReductionLevel: Float = 0.75f
               private var isNightAmberMode: Boolean = false
-              private var activeCamera: Camera? = null
+              private var activeCamera: androidx.camera.core.Camera? = null
               private val cameraExecutor = Executors.newSingleThreadExecutor()
 
               override fun onCreate(savedInstanceState: Bundle?) {
