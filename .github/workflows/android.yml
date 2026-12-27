@@ -16,15 +16,13 @@ jobs:
       - name: Extract project ZIP
         run: unzip -q AntiReflectionV6_Source.zip
 
-      - name: Inject Anti-Glare Camera Filter Code
+      - name: Inject Pro Anti-Glare Camera Code
         run: |
-          # 1. पुराना package नाम पता करना
           MAIN_FILE=$(find AntiReflectionV6/app/src/main/java -name "MainActivity.*" | head -n 1)
           PKG_LINE=$(grep "^package " "$MAIN_FILE")
           TARGET_DIR=$(dirname "$MAIN_FILE")
           rm -f "$MAIN_FILE"
 
-          # 2. नया MainActivity.kt बनाना
           cat << EOF > "$TARGET_DIR/MainActivity.kt"
           $PKG_LINE
 
@@ -34,6 +32,7 @@ jobs:
           import android.os.Bundle
           import android.util.Size
           import android.view.Gravity
+          import android.view.MotionEvent
           import android.widget.*
           import androidx.appcompat.app.AppCompatActivity
           import androidx.camera.core.*
@@ -44,39 +43,52 @@ jobs:
 
           class MainActivity : AppCompatActivity() {
               private lateinit var filteredImageView: ImageView
-              private var glareReductionLevel: Float = 0.65f
+              private var glareReductionLevel: Float = 0.75f
               private var isNightAmberMode: Boolean = false
+              private var activeCamera: Camera? = null
               private val cameraExecutor = Executors.newSingleThreadExecutor()
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   val rootLayout = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+
                   filteredImageView = ImageView(this).apply {
                       scaleType = ImageView.ScaleType.CENTER_CROP
                       layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+                      setOnTouchListener { v, event ->
+                          if (event.action == MotionEvent.ACTION_DOWN) {
+                              val factory = SurfaceOrientedMeteringPointFactory(v.width.toFloat(), v.height.toFloat())
+                              val point = factory.createPoint(event.x, event.y)
+                              val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AF).build()
+                              activeCamera?.cameraControl?.startFocusAndMetering(action)
+                              Toast.makeText(this@MainActivity, "Glare Spot Locked!", Toast.LENGTH_SHORT).show()
+                          }
+                          true
+                      }
                   }
                   rootLayout.addView(filteredImageView)
 
                   val controlsLayout = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setBackgroundColor(Color.parseColor("#AA000000"))
+                      setBackgroundColor(Color.parseColor("#BB000000"))
                       setPadding(40, 30, 40, 50)
                       layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
                   }
 
                   val statusText = TextView(this).apply {
-                      text = "Anti-Glare Power: 65%"
+                      text = "Anti-Glare Cut: 75% (Tap on light to lock)"
                       setTextColor(Color.WHITE)
-                      textSize = 15f
+                      textSize = 14f
                   }
 
                   val seekBar = SeekBar(this).apply {
                       max = 100
-                      progress = 65
+                      progress = 75
                       setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                           override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                               glareReductionLevel = progress / 100f
-                              statusText.text = "Anti-Glare Power: \$progress%"
+                              statusText.text = "Anti-Glare Cut: \$progress% (Tap on light to lock)"
+                              updateHardwareExposure()
                           }
                           override fun onStartTrackingTouch(sb: SeekBar?) {}
                           override fun onStopTrackingTouch(sb: SeekBar?) {}
@@ -104,6 +116,13 @@ jobs:
                   }
               }
 
+              private fun updateHardwareExposure() {
+                  val cam = activeCamera ?: return
+                  val range = cam.cameraInfo.exposureState.exposureCompensationRange
+                  val targetIndex = (range.lower * glareReductionLevel).toInt()
+                  cam.cameraControl.setExposureCompensationIndex(targetIndex)
+              }
+
               override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
                   super.onRequestPermissionsResult(requestCode, permissions, grantResults)
                   if (requestCode == 101 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
@@ -129,8 +148,8 @@ jobs:
 
                       try {
                           cameraProvider.unbindAll()
-                          val camera = cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, imageAnalyzer)
-                          camera.cameraControl.setExposureCompensationIndex(-2)
+                          activeCamera = cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, imageAnalyzer)
+                          updateHardwareExposure()
                       } catch (e: Exception) { e.printStackTrace() }
                   }, ContextCompat.getMainExecutor(this))
               }
@@ -146,13 +165,13 @@ jobs:
                   val paint = Paint()
 
                   val strength = glareReductionLevel
-                  val contrast = 1.0f + (0.35f * strength)
-                  val brightness = -45f * strength
-                  val blueCut = if (isNightAmberMode) (1.0f - 0.45f * strength) else (1.0f - 0.15f * strength)
+                  val contrast = 1.0f + (0.55f * strength)
+                  val brightness = -75f * strength
+                  val blueCut = if (isNightAmberMode) (1.0f - 0.55f * strength) else (1.0f - 0.20f * strength)
 
                   val cm = ColorMatrix(floatArrayOf(
                       contrast, 0f, 0f, 0f, brightness,
-                      0f, contrast * (if (isNightAmberMode) 0.92f else 1f), 0f, 0f, brightness,
+                      0f, contrast * (if (isNightAmberMode) 0.90f else 1f), 0f, 0f, brightness,
                       0f, 0f, contrast * blueCut, 0f, brightness,
                       0f, 0f, 0f, 1f, 0f
                   ))
@@ -168,7 +187,6 @@ jobs:
           }
           EOF
 
-          # 3. Camera Permission और Dependencies जोड़ना
           sed -i 's/<application/<uses-permission android:name="android.permission.CAMERA" \/>\n    <application/' AntiReflectionV6/app/src/main/AndroidManifest.xml
           printf "\nandroid { compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }; kotlinOptions { jvmTarget = '17' } }\ndependencies { implementation 'androidx.camera:camera-core:1.3.4'; implementation 'androidx.camera:camera-camera2:1.3.4'; implementation 'androidx.camera:camera-lifecycle:1.3.4'; implementation 'androidx.camera:camera-view:1.3.4' }\n" >> AntiReflectionV6/app/build.gradle
 
